@@ -1,19 +1,29 @@
 pluginManagement {
     repositories {
         gradlePluginPortal()
-        maven {
-            name = 'Fabric'
-            url = 'https://maven.fabricmc.net/'
+        mavenCentral()
+        exclusiveContent {
+            forRepository {
+                maven {
+                    name = 'NeoForged'
+                    url = 'https://maven.neoforged.net/releases'
+                }
+            }
+            filter {
+                includeGroupAndSubgroups("net.neoforged")
+            }
         }
         maven {
-            name = 'Sponge Snapshots'
-            url = 'https://repo.spongepowered.org/repository/maven-public/'
+            name = 'MinecraftForge'
+            url = 'https://maven.minecraftforge.net'
         }
-
-        maven { url 'https://jitpack.io' }
-
     }
 }
 
+plugins {
+    id 'org.gradle.toolchains.foojay-resolver-convention' version '0.8.0'
+}
+
 rootProject.name = 'CarryOn'
-include("Common", "Fabric", "Forge")
+// Only Forge is supported on this branch. The Fabric sources are the old 2.1.2 ones and are not built.
+include("Common", "Forge")

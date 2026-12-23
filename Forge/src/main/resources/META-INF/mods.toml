@@ -6,7 +6,7 @@ issueTrackerURL="https://github.com/Tschipp/CarryOn/issues"
 
 [[mods]] #mandatory
     modId="carryon" #mandatory
-    version="${file.jarVersion}" #mandatory
+    version="${version}" #mandatory
     displayName="Carry On" #mandatory
     displayURL="https://tschipp.ch" #optional
     logoFile="logo.png" #optional
@@ -28,6 +28,6 @@ issueTrackerURL="https://github.com/Tschipp/CarryOn/issues"
 [[dependencies.carryon]]
     modId="minecraft"
     mandatory=true
-    versionRange="[1.19.2,1.20)"
+    versionRange="[1.19.2,1.19.3)"
     ordering="NONE"
     side="BOTH"

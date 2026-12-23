@@ -112,11 +112,14 @@ public class CommandCarryOn
 
 			cleared++;
 		}
+		int finalCleared = cleared;
 
-		if (cleared != 1)
-			source.sendSuccess(Component.literal("Cleared " + cleared + " Items!"), true);
-		else
-			source.sendSuccess(Component.literal("Cleared " + cleared + " Item!"), true);
+		if (cleared != 1) {
+			source.sendSuccess(Component.literal("Cleared " + finalCleared + " Items!"), true);
+		}
+		else {
+			source.sendSuccess(Component.literal("Cleared " + finalCleared + " Item!"), true);
+		}
 
 		return 1;
 	}
@@ -129,11 +132,13 @@ public class CommandCarryOn
 			PlacementHandler.placeCarried(player);
 			cleared++;
 		}
+		int finalCleared = cleared;
 
-		if (cleared != 1)
-			source.sendSuccess(Component.literal("Placed " + cleared + " Items!"), true);
+		if (cleared != 1) {
+			source.sendSuccess(Component.literal("Placed " + finalCleared + " Items!"), true);
+		}
 		else
-			source.sendSuccess(Component.literal("Placed " + cleared + " Item!"), true);
+			source.sendSuccess(Component.literal("Placed " + finalCleared + " Item!"), true);
 
 		return 1;
 	}

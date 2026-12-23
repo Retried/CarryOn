@@ -2,10 +2,11 @@ package tschipp.carryon;
 
 import com.mojang.brigadier.CommandDispatcher;
 import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
-import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
@@ -16,6 +17,7 @@ import tschipp.carryon.common.carry.PlacementHandler;
 import tschipp.carryon.common.command.CommandCarryOn;
 import tschipp.carryon.config.ConfigLoader;
 import tschipp.carryon.networking.clientbound.ClientboundStartRidingPacket;
+import tschipp.carryon.networking.clientbound.ClientboundSyncCarryDataPacket;
 import tschipp.carryon.networking.clientbound.ClientboundSyncScriptsPacket;
 import tschipp.carryon.networking.serverbound.ServerboundCarryKeyPressedPacket;
 import tschipp.carryon.platform.Services;
@@ -53,6 +55,15 @@ public class CarryOnCommon
 				ClientboundSyncScriptsPacket::new,
 				ClientboundSyncScriptsPacket::handle
 		);
+
+		Services.PLATFORM.registerClientboundPacket(
+				Constants.PACKET_ID_SYNC_CARRY_ON_DATA,
+				3,
+				ClientboundSyncCarryDataPacket.class,
+				ClientboundSyncCarryDataPacket::toBytes,
+				ClientboundSyncCarryDataPacket::new,
+				ClientboundSyncCarryDataPacket::handle
+		);
 	}
 
 	public static void registerConfig()
@@ -72,11 +83,22 @@ public class CarryOnCommon
 	    CarryOnData carry = CarryOnDataManager.getCarryData(player);
 	    if(carry.isCarrying())
 	    {
+			// Safety net: resync once after joining or respawning, in case the client missed the initial sync
+			if(player.tickCount == 1)
+				CarryOnDataManager.syncCarryData(player);
+
+			// The carried player is gone (e.g. dismounted by another mod, or a stale state from an old save)
+			if(carry.isCarrying(CarryType.PLAYER) && !player.isVehicle())
+			{
+				carry.clear();
+				CarryOnDataManager.setCarryData(player, carry);
+				return;
+			}
+
 	        if(carry.getActiveScript().isPresent())
 	        {
 	            String cmd = carry.getActiveScript().get().scriptEffects().commandLoop();
-	            if(!cmd.isEmpty())
-	                player.getServer().getCommands().performPrefixedCommand(player.getServer().createCommandSourceStack(), "/execute as " + player.getGameProfile().getName() + " run " + cmd);
+	            runScriptCommand(player, cmd);
 	        }
 
 		    if (!Constants.COMMON_CONFIG.settings.slownessInCreative && player.isCreative())
@@ -87,6 +109,19 @@ public class CarryOnCommon
 		    Inventory inv = player.getInventory();
 			inv.selected = carry.getSelected();
 	    }
+	}
+
+	/**
+	 * Runs a script command as the given player. Does nothing if the command is empty.
+	 * Command feedback is suppressed, so operators don't see every script command in chat.
+	 */
+	public static void runScriptCommand(ServerPlayer player, String cmd)
+	{
+		if (cmd.isEmpty())
+			return;
+
+		MinecraftServer server = player.getServer();
+		server.getCommands().performPrefixedCommand(server.createCommandSourceStack().withSuppressedOutput(), "/execute as " + player.getGameProfile().getName() + " run " + cmd);
 	}
 
 	/**
@@ -117,9 +152,15 @@ public class CarryOnCommon
 		return true;
 	}
 
-	public static void onPlayerAttacked(Player player)
+	public static void onPlayerAttacked(Player player, DamageSource source)
 	{
-		if (Constants.COMMON_CONFIG.settings.dropCarriedWhenHit && !player.level.isClientSide)
+		if (player.level.isClientSide)
+			return;
+
+		if (player.isInvulnerableTo(source) || (player.getAbilities().invulnerable && !source.isBypassInvul()))
+			return;
+
+		if (Constants.COMMON_CONFIG.settings.dropCarriedWhenHit || source == DamageSource.IN_WALL)
 		{
 			CarryOnData carry = CarryOnDataManager.getCarryData(player);
 			if (carry.isCarrying())
@@ -131,32 +172,51 @@ public class CarryOnCommon
 	}
 
 
+	/**
+	 * Called when a player disconnects or dies. If another player carries them, they are dropped first.
+	 * Otherwise vanilla removes the carrier from the world together with the disconnecting passenger.
+	 */
+	public static void onRiderDisconnected(ServerPlayer rider)
+	{
+		if (rider.getVehicle() instanceof ServerPlayer carrier)
+		{
+			CarryOnData carry = CarryOnDataManager.getCarryData(carrier);
+			if (carry.isCarrying(CarryType.PLAYER))
+				PlacementHandler.placeCarried(carrier);
+		}
+	}
+
+	public static void onPlayerDisconnected(ServerPlayer player)
+	{
+		onRiderDisconnected(player);
+
+		// A carried player can't be saved together with the carrier, so drop them
+		CarryOnData carry = CarryOnDataManager.getCarryData(player);
+		if (carry.isCarrying(CarryType.PLAYER))
+			PlacementHandler.placeCarried(player);
+	}
+
 	private static int potionLevel(CarryOnData carry, Level level)
 	{
 		if(carry.isCarrying(CarryType.PLAYER))
 			return 1;
 		if(carry.isCarrying(CarryType.ENTITY))
 		{
-			Entity entity = carry.getEntity(level);
-			int i = (int) (entity.getBbHeight() * entity.getBbWidth());
-			if (i > 4)
-				i = 4;
-			if (!Constants.COMMON_CONFIG.settings.heavyEntities)
-				i = 1;
-			return (int) (i * Constants.COMMON_CONFIG.settings.entitySlownessMultiplier);
+			int i = 1;
+			if (Constants.COMMON_CONFIG.settings.heavyEntities)
+				i = carry.getWeight(level);
+
+			i = (int) (i * Constants.COMMON_CONFIG.settings.entitySlownessMultiplier);
+			return Math.min(i, 4);
 		}
 		if(carry.isCarrying(CarryType.BLOCK))
 		{
-			String nbt = carry.getNbt().toString();
-			int i = nbt.length() / 500;
+			int i = 1;
+			if (Constants.COMMON_CONFIG.settings.heavyTiles)
+				i = carry.getWeight(level);
 
-			if (i > 4)
-				i = 4;
-
-			if (!Constants.COMMON_CONFIG.settings.heavyTiles)
-				i = 1;
-
-			return (int) (i * Constants.COMMON_CONFIG.settings.blockSlownessMultiplier);
+			i = (int) (i * Constants.COMMON_CONFIG.settings.blockSlownessMultiplier);
+			return Math.min(i, 4);
 		}
 		return 0;
 	}

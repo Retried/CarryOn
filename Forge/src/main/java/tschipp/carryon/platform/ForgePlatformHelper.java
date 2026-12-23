@@ -1,9 +1,14 @@
 package tschipp.carryon.platform;
 
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.ai.attributes.Attribute;
 import net.minecraft.world.entity.player.Player;
+import net.minecraftforge.common.ForgeMod;
+import net.minecraftforge.entity.PartEntity;
 import net.minecraftforge.fml.ModList;
 import net.minecraftforge.fml.loading.FMLLoader;
 import net.minecraftforge.network.NetworkDirection;
@@ -11,6 +16,8 @@ import net.minecraftforge.network.NetworkEvent.Context;
 import net.minecraftforge.network.PacketDistributor;
 import tschipp.carryon.CarryOnCommonClient;
 import tschipp.carryon.CarryOnForge;
+import tschipp.carryon.carry.CarryOnDataCapabilityProvider;
+import tschipp.carryon.common.carry.CarryOnData;
 import tschipp.carryon.config.BuiltConfig;
 import tschipp.carryon.config.forge.ConfigLoaderImpl;
 import tschipp.carryon.networking.PacketBase;
@@ -39,6 +46,11 @@ public class ForgePlatformHelper implements IPlatformHelper {
     public boolean isDevelopmentEnvironment() {
 
         return !FMLLoader.isProduction();
+    }
+
+    @Override
+    public Entity getMultipartParentOrSelf(Entity entity) {
+        return entity instanceof PartEntity<?> part ? part.getParent() : entity;
     }
 
     @Override
@@ -89,5 +101,35 @@ public class ForgePlatformHelper implements IPlatformHelper {
     public void sendPacketToPlayer(ResourceLocation id, PacketBase packet, ServerPlayer player)
     {
         CarryOnForge.network.send(PacketDistributor.PLAYER.with(() -> player), packet);
+    }
+
+    @Override
+    public void sendPacketToTrackingAndSelf(ResourceLocation id, PacketBase packet, ServerPlayer player)
+    {
+        CarryOnForge.network.send(PacketDistributor.TRACKING_ENTITY_AND_SELF.with(() -> player), packet);
+    }
+
+    @Override
+    public double getReachScale(Player player, boolean entityReach)
+    {
+        Attribute reach = entityReach ? ForgeMod.ATTACK_RANGE.get() : ForgeMod.REACH_DISTANCE.get();
+        double base = player.getAttributeBaseValue(reach);
+        if (base <= 0)
+            return 1;
+        return player.getAttributeValue(reach) / base;
+    }
+
+    @Override
+    public CarryOnData getCarryData(Player player)
+    {
+        return player.getCapability(CarryOnDataCapabilityProvider.CARRY_ON_DATA_CAPABILITY)
+                .map(cap -> cap.getCarryData().clone())
+                .orElseGet(() -> new CarryOnData(new CompoundTag()));
+    }
+
+    @Override
+    public void setCarryData(Player player, CarryOnData data)
+    {
+        player.getCapability(CarryOnDataCapabilityProvider.CARRY_ON_DATA_CAPABILITY).ifPresent(cap -> cap.setCarryData(data.clone()));
     }
 }

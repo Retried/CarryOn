@@ -3,7 +3,10 @@ package tschipp.carryon.platform.services;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.boss.EnderDragonPart;
 import net.minecraft.world.entity.player.Player;
+import tschipp.carryon.common.carry.CarryOnData;
 import tschipp.carryon.config.BuiltConfig;
 import tschipp.carryon.networking.PacketBase;
 
@@ -34,6 +37,14 @@ public interface IPlatformHelper {
      */
     boolean isDevelopmentEnvironment();
 
+    /**
+     * Returns the entity that a part of a multipart entity belongs to, or the entity itself if it is not a part.
+     */
+    default Entity getMultipartParentOrSelf(Entity entity)
+    {
+        return entity instanceof EnderDragonPart part ? part.parentMob : entity;
+    }
+
     void registerConfig(BuiltConfig cfg);
 
     <T extends PacketBase> void  registerServerboundPacket(ResourceLocation id, int numericalId, Class<T> clazz, BiConsumer<T, FriendlyByteBuf> writer, Function<FriendlyByteBuf, T> reader, BiConsumer<T, Player> handler);
@@ -43,5 +54,26 @@ public interface IPlatformHelper {
     void sendPacketToServer(ResourceLocation id, PacketBase packet);
 
     void sendPacketToPlayer(ResourceLocation id, PacketBase packet, ServerPlayer player);
+
+    /**
+     * Sends the packet to the player and all players tracking them.
+     */
+    void sendPacketToTrackingAndSelf(ResourceLocation id, PacketBase packet, ServerPlayer player);
+
+    /**
+     * Returns how much the player's reach is increased compared to the default reach, e.g. 2 for double the reach.
+     * Returns 1 if the platform has no reach attributes.
+     */
+    double getReachScale(Player player, boolean entityReach);
+
+    /**
+     * Returns a copy of the carry data stored on the player.
+     */
+    CarryOnData getCarryData(Player player);
+
+    /**
+     * Stores (a copy of) the carry data on the player, without syncing it. Use {@link tschipp.carryon.common.carry.CarryOnDataManager#setCarryData} instead.
+     */
+    void setCarryData(Player player, CarryOnData data);
 
 }

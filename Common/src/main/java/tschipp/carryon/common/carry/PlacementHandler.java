@@ -2,13 +2,17 @@ package tschipp.carryon.common.carry;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.network.protocol.game.ClientboundSetPassengersPacket;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.animal.horse.Horse;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.GameRules;
@@ -22,10 +26,13 @@ import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
+import tschipp.carryon.CarryOnCommon;
 import tschipp.carryon.Constants;
 import tschipp.carryon.common.carry.CarryOnData.CarryType;
 import tschipp.carryon.common.config.ListHandler;
 import tschipp.carryon.common.scripting.CarryOnScript.ScriptEffects;
+import tschipp.carryon.platform.Services;
+import tschipp.carryon.utils.SizeHelper;
 
 import javax.annotation.Nullable;
 import java.util.ArrayList;
@@ -45,21 +52,24 @@ public class PlacementHandler
 		if (player.tickCount == carry.getTick())
 			return false;
 
-		Level level = player.getLevel();
+		Level level = player.level;
 		BlockState state = carry.getBlock();
+		Vec3 location = player.pick(20, 1, false).getLocation();
 
-		BlockPlaceContext context = new BlockPlaceContext(player, InteractionHand.MAIN_HAND, ItemStack.EMPTY, BlockHitResult.miss(player.position(), facing, pos));
+		BlockPlaceContext context = new BlockPlaceContext(player, InteractionHand.MAIN_HAND, ItemStack.EMPTY, BlockHitResult.miss(location, facing, pos));
 
-		if (!level.getBlockState(pos).canBeReplaced(context))
+		if (!canReplace(level, pos, context)) {
 			pos = pos.relative(facing);
-
-		context = new BlockPlaceContext(player, InteractionHand.MAIN_HAND, ItemStack.EMPTY, BlockHitResult.miss(player.position(), facing, pos));
+			if (!context.getClickedPos().equals(pos))
+				context = new BlockPlaceContext(player, InteractionHand.MAIN_HAND, ItemStack.EMPTY, BlockHitResult.miss(location, facing, pos));
+		}
 
 		BlockEntity blockEntity = carry.getBlockEntity(pos);
 
 		state = getPlacementState(state, player, context, pos);
 
-		boolean canPlace = state.canSurvive(level, pos) && level.mayInteract(player, pos) && level.getBlockState(pos).canBeReplaced(context) && level.isUnobstructed(state, pos, CollisionContext.of(player));
+		// Outside the build height, setBlock fails silently and the carried block would be lost
+		boolean canPlace = !level.isOutsideBuildHeight(pos) && state.canSurvive(level, pos) && level.mayInteract(player, pos) && canReplace(level, pos, context) && level.isUnobstructed(state, pos, CollisionContext.of(player));
 		if (!canPlace) {
 			level.playSound(null, player.getX(), player.getY(), player.getZ(), SoundEvents.LAVA_POP, SoundSource.PLAYERS, 0.5F, 0.5F);
 			return false;
@@ -73,12 +83,12 @@ public class PlacementHandler
 		if (carry.getActiveScript().isPresent()) {
 			ScriptEffects effects = carry.getActiveScript().get().scriptEffects();
 			String cmd = effects.commandPlace();
-			if (!cmd.isEmpty())
-				player.getServer().getCommands().performPrefixedCommand(player.getServer().createCommandSourceStack(), "/execute as " + player.getGameProfile().getName() + " run " + cmd);
+			CarryOnCommon.runScriptCommand(player, cmd);
 		}
 
 		level.setBlockAndUpdate(pos, state);
 		if (blockEntity != null) {
+			level.getChunkAt(pos).removeBlockEntity(pos);
 			blockEntity.setBlockState(state);
 			level.setBlockEntity(blockEntity);
 		}
@@ -90,6 +100,11 @@ public class PlacementHandler
 		level.playSound(null, pos, state.getSoundType().getPlaceSound(), SoundSource.BLOCKS, 1.0f, 0.5f);
 		player.swing(InteractionHand.MAIN_HAND, true);
 		return true;
+	}
+
+	private static boolean canReplace(Level level, BlockPos pos, BlockPlaceContext context)
+	{
+		return level.getBlockState(pos).canBeReplaced(context) && level.getBlockEntity(pos) == null;
 	}
 
 	private static BlockState getPlacementState(BlockState state, ServerPlayer player, BlockPlaceContext context, BlockPos pos)
@@ -135,11 +150,19 @@ public class PlacementHandler
 		if (player.tickCount == carry.getTick())
 			return false;
 
-		Level level = player.getLevel();
+		Level level = player.level;
 
 		BlockPlaceContext context = new BlockPlaceContext(player, InteractionHand.MAIN_HAND, ItemStack.EMPTY, BlockHitResult.miss(player.position(), facing, pos));
-		if (!level.getBlockState(pos).canBeReplaced(context))
+		if (!level.getBlockState(pos).canBeReplaced(context)) {
 			pos = pos.relative(facing);
+			context = new BlockPlaceContext(player, InteractionHand.MAIN_HAND, ItemStack.EMPTY, BlockHitResult.miss(player.position(), facing, pos));
+		}
+
+		// Don't place entities inside of blocks
+		if (!level.getBlockState(pos).canBeReplaced(context)) {
+			level.playSound(null, player.getX(), player.getY(), player.getZ(), SoundEvents.LAVA_POP, SoundSource.PLAYERS, 0.5F, 0.5F);
+			return false;
+		}
 
 		Vec3 placementPos = Vec3.atBottomCenterOf(pos);
 
@@ -165,11 +188,13 @@ public class PlacementHandler
 		if (carry.getActiveScript().isPresent()) {
 			ScriptEffects effects = carry.getActiveScript().get().scriptEffects();
 			String cmd = effects.commandPlace();
-			if (!cmd.isEmpty())
-				player.getServer().getCommands().performPrefixedCommand(player.getServer().createCommandSourceStack(), "/execute as " + player.getGameProfile().getName() + " run " + cmd);
+			CarryOnCommon.runScriptCommand(player, cmd);
 		}
 
-		level.addFreshEntity(entity);
+		if (!level.addFreshEntity(entity)) {
+			onSpawnRefused(player, entity);
+			return false;
+		}
 		if (entity instanceof Mob mob)
 			mob.playAmbientSound();
 
@@ -195,9 +220,12 @@ public class PlacementHandler
 		else
 			entityHeld = player.getFirstPassenger();
 
+		if (entityHeld == null)
+			return;
 
-		double sizeHeldEntity = entityHeld.getBbHeight() * entityHeld.getBbWidth();
+		double sizeHeldEntity = SizeHelper.getEntityHeight(entityHeld) * SizeHelper.getEntityWidth(entityHeld);
 		double distance = entityClicked.blockPosition().distSqr(player.blockPosition());
+		entityClicked = Services.PLATFORM.getMultipartParentOrSelf(entityClicked);
 		Entity lowestEntity = entityClicked.getRootVehicle();
 		int numPassengers = getPassengerCount(lowestEntity);
 		if (numPassengers < Constants.COMMON_CONFIG.settings.maxEntityStackLimit - 1) {
@@ -207,7 +235,7 @@ public class PlacementHandler
 				return;
 
 			if (ListHandler.isStackingPermitted(topEntity)) {
-				double sizeEntity = topEntity.getBbHeight() * topEntity.getBbWidth();
+				double sizeEntity = SizeHelper.getEntityHeight(topEntity) * SizeHelper.getEntityWidth(topEntity);
 				if (Constants.COMMON_CONFIG.settings.entitySizeMattersStacking && sizeHeldEntity <= sizeEntity || !Constants.COMMON_CONFIG.settings.entitySizeMattersStacking) {
 					if (topEntity instanceof Horse horse)
 						horse.setTamed(true);
@@ -218,23 +246,32 @@ public class PlacementHandler
 						double tempZ = entityClicked.getZ();
 						if (carry.isCarrying(CarryType.ENTITY)) {
 							entityHeld.setPos(tempX, tempY + 2.6, tempZ);
-							level.addFreshEntity(entityHeld);
+							if (!level.addFreshEntity(entityHeld)) {
+								onSpawnRefused(player, entityHeld);
+								return;
+							}
 							entityHeld.teleportTo(tempX, tempY, tempZ);
 						}
 						entityHeld.startRiding(topEntity, false);
 					} else {
 						if (carry.isCarrying(CarryType.ENTITY)) {
 							entityHeld.setPos(entityClicked.getX(), entityClicked.getY(), entityClicked.getZ());
-							level.addFreshEntity(entityHeld);
+							if (!level.addFreshEntity(entityHeld)) {
+								onSpawnRefused(player, entityHeld);
+								return;
+							}
 						}
 						entityHeld.startRiding(topEntity, false);
 					}
 
+					// Vanilla only sends passenger changes to the players tracking the vehicle, not to the vehicle itself
+					if (topEntity instanceof ServerPlayer vehiclePlayer && vehiclePlayer.connection != null)
+						vehiclePlayer.connection.send(new ClientboundSetPassengersPacket(vehiclePlayer));
+
 					if (carry.getActiveScript().isPresent()) {
 						ScriptEffects effects = carry.getActiveScript().get().scriptEffects();
 						String cmd = effects.commandPlace();
-						if (!cmd.isEmpty())
-							player.getServer().getCommands().performPrefixedCommand(player.getServer().createCommandSourceStack(), "/execute as " + player.getGameProfile().getName() + " run " + cmd);
+						CarryOnCommon.runScriptCommand(player, cmd);
 					}
 
 					player.swing(InteractionHand.MAIN_HAND, true);
@@ -248,6 +285,15 @@ public class PlacementHandler
 		} else {
 			level.playSound(null, player.getX(), player.getY(), player.getZ(), SoundEvents.LAVA_POP, SoundSource.PLAYERS, 0.5F, 0.5F);
 		}
+	}
+
+	/**
+	 * The spawn can be refused, e.g. by another mod. The entity is then kept carried instead of being lost.
+	 */
+	private static void onSpawnRefused(ServerPlayer player, Entity entity)
+	{
+		Constants.LOG.warn("Could not place carried entity " + entity + ", the spawn was refused");
+		player.level.playSound(null, player.getX(), player.getY(), player.getZ(), SoundEvents.LAVA_POP, SoundSource.PLAYERS, 0.5F, 0.5F);
 	}
 
 	public static void placeCarriedOnDeath(ServerPlayer oldPlayer, ServerPlayer newPlayer, boolean died)
@@ -269,16 +315,24 @@ public class PlacementHandler
 		CarryOnData carry = CarryOnDataManager.getCarryData(player);
 		if (carry.isCarrying(CarryType.ENTITY)) {
 			Entity entity = carry.getEntity(player.level);
-			entity.setPos(player.position());
-			player.level.addFreshEntity(entity);
+			entity.setPos(getEntityDropPos(entity, player));
+			if (!player.level.addFreshEntity(entity))
+				onSpawnRefused(player, entity);
 		} else if (carry.isCarrying(CarryType.BLOCK)) {
 			BlockPlaceContext context = new BlockPlaceContext(player, InteractionHand.MAIN_HAND, ItemStack.EMPTY, BlockHitResult.miss(Vec3.atCenterOf(player.blockPosition()), Direction.DOWN, player.blockPosition()));
 			BlockState state = getPlacementState(carry.getBlock(), player, context, player.blockPosition());
 			BlockPos pos = getDeathPlacementPos(state, player);
-			BlockEntity blockEntity = carry.getBlockEntity(pos);
-			player.level.setBlock(pos, state, 3);
-			if (blockEntity != null)
-				player.level.setBlockEntity(blockEntity);
+			if (pos != null) {
+				BlockEntity blockEntity = carry.getBlockEntity(pos);
+				player.level.setBlock(pos, state, 3);
+				if (blockEntity != null) {
+					player.level.getChunkAt(pos).removeBlockEntity(pos);
+					blockEntity.setBlockState(state);
+					player.level.setBlockEntity(blockEntity);
+				}
+			} else {
+				dropAsItem(player, carry);
+			}
 		} else if (carry.isCarrying(CarryType.PLAYER)) {
 			player.ejectPassengers();
 		}
@@ -286,7 +340,34 @@ public class PlacementHandler
 		CarryOnDataManager.setCarryData(player, carry);
 	}
 
-	private static BlockPos getDeathPlacementPos(BlockState state, ServerPlayer player)
+	/**
+	 * Used when there is no space to place the carried block. Drops it as an item that keeps the block entity data,
+	 * instead of overwriting whatever block is at the player's position.
+	 */
+	private static void dropAsItem(ServerPlayer player, CarryOnData carry)
+	{
+		Level level = player.level;
+		BlockState state = carry.getBlock();
+		ItemStack stack = new ItemStack(state.getBlock());
+		if (stack.isEmpty()) {
+			Constants.LOG.warn("Found no space to place carried block " + state + ", and it has no item to drop");
+			return;
+		}
+
+		BlockEntity blockEntity = carry.getBlockEntity(player.blockPosition());
+		if (blockEntity != null)
+			BlockItem.setBlockEntityData(stack, blockEntity.getType(), blockEntity.saveWithoutMetadata());
+
+		double y = Mth.clamp(player.getY(), level.getMinBuildHeight(), level.getMaxBuildHeight());
+		ItemEntity item = new ItemEntity(level, player.getX(), y, player.getZ(), stack);
+		item.setDefaultPickUpDelay();
+		level.addFreshEntity(item);
+	}
+
+	/**
+	 * Positions around the player, nearest first
+	 */
+	private static List<BlockPos> getNearbyPositions(ServerPlayer player)
 	{
 		BlockPos p = player.blockPosition();
 
@@ -305,18 +386,39 @@ public class PlacementHandler
 			}
 		}
 
-		potentialPositions.sort(Comparator.comparingDouble(posA -> posA.distToCenterSqr(player.position())));
+		potentialPositions.sort(Comparator.comparingDouble(posA -> player.distanceToSqr(Vec3.atCenterOf(posA))));
+		return potentialPositions;
+	}
 
-		for(BlockPos potential : potentialPositions)
+	private static Vec3 getEntityDropPos(Entity entity, ServerPlayer player)
+	{
+		Level level = player.level;
+		if (level.noCollision(entity, entity.getDimensions(entity.getPose()).makeBoundingBox(player.position())))
+			return player.position();
+
+		for (BlockPos potential : getNearbyPositions(player))
+		{
+			Vec3 pos = Vec3.atBottomCenterOf(potential);
+			if (!level.isOutsideBuildHeight(potential) && level.noCollision(entity, entity.getDimensions(entity.getPose()).makeBoundingBox(pos)))
+				return pos;
+		}
+
+		return player.position();
+	}
+
+	@Nullable
+	private static BlockPos getDeathPlacementPos(BlockState state, ServerPlayer player)
+	{
+		for(BlockPos potential : getNearbyPositions(player))
 		{
 			BlockPlaceContext context = new BlockPlaceContext(player, InteractionHand.MAIN_HAND, ItemStack.EMPTY, BlockHitResult.miss(Vec3.atCenterOf(potential), Direction.DOWN, potential));
-			boolean canPlace = state.canSurvive(player.level, potential) && player.level.getBlockState(potential).canBeReplaced(context) && player.level.isUnobstructed(state, potential, CollisionContext.of(player));
+			boolean canPlace = !player.level.isOutsideBuildHeight(potential) && state.canSurvive(player.level, potential) && canReplace(player.level, potential, context) && player.level.isUnobstructed(state, potential, CollisionContext.of(player));
 
 			if (canPlace)
 				return potential;
 		}
 
-		return p;
+		return null;
 	}
 
 	private static int getPassengerCount(Entity entity)

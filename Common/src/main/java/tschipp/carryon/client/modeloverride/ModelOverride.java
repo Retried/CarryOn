@@ -62,7 +62,7 @@ public class ModelOverride
 
 		try {
 			res = BlockStateParser.parseForBlock(Registry.BLOCK, from, true);
-		} catch (CommandSyntaxException e) {
+		} catch (Exception e) {
 			return DataResult.error("Error while parsing " + from + ":" + e.getMessage());
 		}
 
@@ -83,7 +83,8 @@ public class ModelOverride
 			else
 				either = Either.right(BlockStateParser.parseForBlock(Registry.BLOCK, to, true));
 		}catch (CommandSyntaxException e) {
-			return DataResult.error("Error while parsing " + to + ":" + e.getMessage());
+			String finalTo = to;
+			return DataResult.error("Error while parsing " + finalTo + ":" + e.getMessage());
 		}
 
 		return DataResult.success(new ModelOverride(str, res, type, either));

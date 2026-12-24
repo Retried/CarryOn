@@ -1,0 +1,111 @@
+name: Build and release
+
+# Every push and pull request is built. A push to 1.19.2 also publishes a GitHub release
+# when `version` in gradle.properties has no tag yet, so bumping the version is all it takes.
+on:
+  push:
+    branches: ['1.19.2']
+  pull_request:
+    branches: ['1.19.2']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      minecraft: ${{ steps.release.outputs.minecraft }}
+      tag: ${{ steps.release.outputs.tag }}
+      needed: ${{ steps.release.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # Runs before the build, so a missing changelog entry fails fast.
+      - name: Check whether this version needs a release
+        id: release
+        run: |
+          prop() { sed -n "s/^$1=//p" gradle.properties | tr -d '\r'; }
+          version=$(prop version)
+          minecraft=$(prop minecraft_version)
+          tag="v$version-$minecraft"
+          tags=$(git ls-remote --tags origin "refs/tags/$tag")
+          needed=false
+          if [ -z "$tags" ]; then
+            needed=true
+            # The release notes are the section of this version in CHANGELOG.md.
+            awk -v heading="## [$version]" '
+              /^## / { found = index($0, heading) == 1; next }
+              found
+            ' CHANGELOG.md > release-notes.md
+            if ! grep -q '[^[:space:]]' release-notes.md; then
+              echo "::error file=CHANGELOG.md::Add a '## [$version]' section for the new version"
+              exit 1
+            fi
+          fi
+          {
+            echo "version=$version"
+            echo "minecraft=$minecraft"
+            echo "tag=$tag"
+            echo "needed=$needed"
+          } >> "$GITHUB_OUTPUT"
+          echo "$tag: release needed = $needed" >> "$GITHUB_STEP_SUMMARY"
+
+      # 17 compiles the mod, 21 (the last one listed is the default) runs Gradle.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: |
+            17
+            21
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Build
+        run: ./gradlew build
+
+      - name: Collect the mod jar
+        env:
+          JAR: carryon-forge-${{ steps.release.outputs.minecraft }}-${{ steps.release.outputs.version }}.jar
+        run: |
+          mkdir dist
+          cp "Forge/build/libs/$JAR" dist/
+          if [ -f release-notes.md ]; then cp release-notes.md dist/; fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: carryon-forge
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && needs.build.outputs.needed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: carryon-forge
+          path: dist
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+          MINECRAFT: ${{ needs.build.outputs.minecraft }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          gh release create "$TAG" dist/*.jar \
+            --target "$GITHUB_SHA" \
+            --title "Carry On $VERSION for Minecraft $MINECRAFT (Forge)" \
+            --notes-file dist/release-notes.md

@@ -18,6 +18,15 @@ Make sure to replace `LOADER`, `MCVERSION` and `MODVERSION` with the appropriate
 
 This project provides a Gradle project template that can compile mods for both Forge and Fabric using a common sourceset. This project does not require any third party libraries or dependencies.
 
+## Releasing
+
+Releases for this branch are published by GitHub Actions. To release a new version, push these two changes to `1.19.2` together:
+
+1. Raise `version` in `gradle.properties`.
+2. Add a `## [version] - date` section for it to `CHANGELOG.md`. It becomes the release notes.
+
+The workflow builds the Forge jar and creates the tag and the GitHub release `v<version>-1.19.2`. Pushes that don't change the version are only built.
+
 ## IntelliJ IDEA
 This guide will show how to import the MultiLoader Template into IntelliJ IDEA. The setup process is roughly equivalent to setting up Forge and Fabric independently and should be very familiar to anyone who has worked with their MDKs.
 
